@@ -150,6 +150,7 @@
     .estrattore-input textarea { height: 120px; resize: vertical; }
     .estrattore-stato { font-size: 13px; color: #666; font-style: italic; margin-top: 8px; }
     .estrattore-stato.ok { color: #28a745; font-style: normal; font-weight: bold; }
+    .estrattore-stato.warn { color: #856404; font-style: normal; }
     .estrattore-stato.err { color: #dc3545; font-style: normal; }
 
     .pdf-dropzone {
@@ -277,7 +278,7 @@
   </div>
 </div>
 
-<div class="modal-overlay" id="modal-gara">
+<div class="modal-overlay" id="modal-gara" oninput="extractionEdit(event.target)" onchange="extractionEdit(event.target)">
   <div class="modal">
     <h2 id="modal-gara-title">Nuova Gara</h2>
 
@@ -324,7 +325,9 @@
     </div>
 
     <div class="dati-sito-box" id="dati-sito-box">
-      <h3>📋 Dati estratti per il sito Team Camelot</h3>
+      <h3>📋 Dati per il sito Team Camelot</h3>
+      <strong id="estrat-precedente" role="status"></strong>
+      <p id="estrat-avvisi" style="white-space:pre-wrap"></p>
       <div class="campo-copia">
         <div class="campo-label">Titolo</div>
         <div class="campo-valore" id="ds-nome">—</div>
@@ -426,6 +429,16 @@
       <input type="url" id="gara-regolamento" />
     </div>
 
+    <div id="estrat-completa" hidden>
+      <div class="form-group">
+        <label for="gara-email">Email di contatto</label>
+        <input type="email" id="gara-email" />
+      </div>
+      <div class="form-group">
+        <label for="gara-descrizione">Descrizione per il sito (testo semplice)</label>
+        <textarea id="gara-descrizione" rows="6"></textarea>
+      </div>
+    </div>
     <h3 style="margin: 16px 0 8px; color: #1a472a;">Slot Iscrizioni</h3>
     <div id="slots-container"></div>
     <button class="btn btn-secondary" onclick="addSlot()" style="margin-bottom:16px;">+ Aggiungi Slot</button>
@@ -479,8 +492,9 @@ let iscritti = [];
 let estrattoreTab = 'testo';
 let slotCount = 0;
 let datiEstratti = null;
-let pdfBase64 = null;
-let pdfMimeType = null;
+let uploads = {};
+let extractionId = 0;
+let manualChanges = false;
 
 // ===== LOGIN =====
 async function doLogin() {
@@ -529,6 +543,10 @@ async function api(path, method = 'GET', body = null) {
   try {
     const r = await fetch(WORKER_URL + path, {method, headers, redirect:'error',
       body: body ? JSON.stringify(body) : undefined});
+    if (!archive && !r.ok) {
+      const problem=await r.json().catch(()=>null);
+      throw new Error('HTTP '+r.status+(problem?.error ? ' — '+problem.error : ''));
+    }
     if (!r.ok) throw new Error([409,412].includes(r.status)
       ? 'Modifica concorrente. Controlla la versione aggiornata.' : 'Errore HTTP ' + r.status);
     const data = await r.json();
@@ -597,6 +615,7 @@ function showSection(name, btn) {
 
 // ===== ESTRATTORE =====
 function setEstratTab(tab, btn) {
+  invalidateExtraction();
   estrattoreTab = tab;
   document.querySelectorAll('.estrattore-tabs button').forEach(b => b.classList.remove('active'));
   btn.classList.add('active');
@@ -606,61 +625,44 @@ function setEstratTab(tab, btn) {
   document.getElementById('estrat-img-zone').style.display = tab === 'img' ? 'block' : 'none';
 }
 
-// ===== PDF =====
-function handlePdfSelect(event) {
-  const file = event.target.files[0];
-  if (file) caricaPdf(file);
+function invalidateExtraction() {
+  extractionId++;
+  document.getElementById('estrat-stato').textContent = '';
 }
 
-function handlePdfDrop(event) {
-  event.preventDefault();
-  document.getElementById('pdf-dropzone').style.background = '';
-  const file = event.dataTransfer.files[0];
-  if (file && file.type === 'application/pdf') caricaPdf(file);
-}
-
-function caricaPdf(file) {
-  pdfMimeType = file.type;
+function loadDocument(kind,file) {
+  invalidateExtraction();
+  const entry = uploads[kind] = {};
+  const label = document.getElementById(kind+'-dropzone-content');
+  const mime = file.type || (kind==='pdf' ? 'application/pdf' : '');
+  const allowed = kind==='pdf' ? ['application/pdf'] : ['image/jpeg','image/png','image/webp'];
+  if (!file.size || file.size>2000000 || !allowed.includes(mime)) {
+    label.textContent = 'File non valido. Massimo 2.000.000 byte. Seleziona un altro file.';
+    return;
+  }
   const reader = new FileReader();
-  reader.onload = (e) => {
-    pdfBase64 = e.target.result.split(',')[1];
-    document.getElementById('pdf-dropzone').classList.add('has-file');
-    document.getElementById('pdf-dropzone-content').innerHTML = `
-      <div style="font-size:40px;">✅</div>
-      <p class="pdf-nome">${esc(file.name)}</p>
-      <p style="font-size:11px;color:#666;margin-top:4px;">${(file.size/1024/1024).toFixed(2)} MB — clicca per cambiare</p>
-    `;
+  label.textContent = 'Lettura in corso…';
+  reader.onload = () => {
+    if (uploads[kind] !== entry) return;
+    entry.pdf = reader.result.split(',')[1];
+    entry.pdfMime = mime;
+    label.textContent = file.name;
+  };
+  reader.onerror = () => {
+    if (uploads[kind] === entry) label.textContent = 'Lettura non riuscita.';
   };
   reader.readAsDataURL(file);
 }
 
-// ===== IMMAGINE =====
-function handleImgSelect(event) {
-  const file = event.target.files[0];
-  if (file) caricaImg(file);
+function handlePdfSelect(e) { if (e.target.files[0]) loadDocument('pdf',e.target.files[0]); }
+function handleImgSelect(e) { if (e.target.files[0]) loadDocument('img',e.target.files[0]); }
+function dropDocument(kind,e) {
+  e.preventDefault();
+  document.getElementById(kind+'-dropzone').style.background = '';
+  if (e.dataTransfer.files[0]) loadDocument(kind,e.dataTransfer.files[0]);
 }
-
-function handleImgDrop(event) {
-  event.preventDefault();
-  document.getElementById('img-dropzone').style.background = '';
-  const file = event.dataTransfer.files[0];
-  if (file && file.type.startsWith('image/')) caricaImg(file);
-}
-
-function caricaImg(file) {
-  pdfMimeType = file.type;
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    pdfBase64 = e.target.result.split(',')[1];
-    document.getElementById('img-dropzone').classList.add('has-file');
-    document.getElementById('img-dropzone-content').innerHTML = `
-      <div style="font-size:40px;">✅</div>
-      <p class="pdf-nome">${esc(file.name)}</p>
-      <p style="font-size:11px;color:#666;margin-top:4px;">${(file.size/1024/1024).toFixed(2)} MB — clicca per cambiare</p>
-    `;
-  };
-  reader.readAsDataURL(file);
-}
+function handlePdfDrop(e) { dropDocument('pdf',e); }
+function handleImgDrop(e) { dropDocument('img',e); }
 
 function formattaData(dataStr) {
   if (!dataStr) return null;
@@ -676,57 +678,128 @@ function dataOggiLeggibile() {
   return formattaData(dataOggi());
 }
 
-async function estraiDati() {
-  const stato = document.getElementById('estrat-stato');
-  stato.textContent = '⏳ Estrazione in corso...';
-  stato.className = 'estrattore-stato';
+const raceFields = ['nome','data','ora','localita','distanza','sito','facebook','regolamento'];
+function raceValues() {
+  return Object.fromEntries(raceFields.map(k=>[k,document.getElementById('gara-'+k).value]));
+}
 
-  const testo = estrattoreTab === 'testo' ? document.getElementById('estrat-testo').value.trim() : null;
-  const url = estrattoreTab === 'url' ? document.getElementById('estrat-url').value.trim() : null;
-  const pdf = (estrattoreTab === 'pdf' || estrattoreTab === 'img') ? pdfBase64 : null;
-  const pdfMime = (estrattoreTab === 'pdf' || estrattoreTab === 'img') ? pdfMimeType : null;
+function slotValues(row) {
+  const n = row.id.split('-')[1];
+  const get = k=>document.getElementById('slot-'+k+'-'+n).value;
+  return {...row.originalSlot, inizio:get('inizio'), scadenza:get('scadenza'),
+    scadenza_reale:get('scadenza-reale'), importo:get('importo'), distanza:get('distanza'), tipo:get('tipo')};
+}
 
-  if (!testo && !url && !pdf) {
-    stato.textContent = '⚠️ Inserisci un testo, un URL, un PDF o un\'immagine.';
-    stato.className = 'estrattore-stato err';
-    return;
+function slotRows() {
+  return Array.from(document.querySelectorAll('#slots-container .slot-row'));
+}
+
+function descriptionHTML(text) {
+  return text ? '<p>'+esc(text).replaceAll('\n','<br>')+'</p>' : '';
+}
+
+function refreshPreview() {
+  if (datiEstratti?.status) {
+    datiEstratti.email=document.getElementById('gara-email').value;
+    datiEstratti.descrizione_testo=document.getElementById('gara-descrizione').value;
+    datiEstratti.descrizione_html=descriptionHTML(datiEstratti.descrizione_testo);
   }
+  if (datiEstratti) popolaDatiSito({...datiEstratti,...raceValues(),slots:slotRows().map(slotValues)});
+}
 
+function extractionEdit(target) {
+  if (target.id==='estrat-testo' || target.id==='estrat-url') invalidateExtraction();
+  const actual=/^slot-scadenza-reale-(\d+)$/.exec(target.id);
+  if (actual && slotRows().some(row=>row.extracted && row.id==='slot-'+actual[1])) {
+    document.getElementById('slot-scadenza-'+actual[1]).value=adjustedDeadline(target.value);
+  }
+  if (/^(gara-|slot-)/.test(target.id)) {
+    manualChanges=true;
+    refreshPreview();
+  }
+}
+
+function calendarDate(value) {
+  return typeof value==='string' && /^\d{4}-\d\d-\d\d$/.test(value) && value>='0001-01-01' &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().startsWith(value);
+}
+
+function adjustedDeadline(value) {
+  if (!calendarDate(value) || value<'0001-01-05') return '';
+  return new Date(Date.parse(value)-4*86400000).toISOString().slice(0,10);
+}
+
+function editableProposal(s) {
+  return s && ['inizio','scadenza_reale','scadenza','importo','tipo','distanza']
+    .every(k=>s[k]===null || typeof s[k]==='string') &&
+    (!s.inizio || calendarDate(s.inizio)) &&
+    (s.scadenza_reale ? calendarDate(s.scadenza) && s.scadenza===adjustedDeadline(s.scadenza_reale) : !s.scadenza) &&
+    (!s.tipo || ['Competitiva','Non competitiva'].includes(s.tipo));
+}
+
+function validProposal(s,date) {
+  return s && calendarDate(s.scadenza) && calendarDate(s.scadenza_reale) &&
+    Date.parse(s.scadenza_reale)-Date.parse(s.scadenza)===4*86400000 &&
+    (s.inizio===null || s.inizio==='' || (calendarDate(s.inizio) && s.inizio<=s.scadenza)) &&
+    (!date || s.scadenza_reale<=date) &&
+    typeof s.importo==='string' && /^(0|[1-9]\d{0,6})(\.\d{1,2})?$/.test(s.importo) &&
+    typeof s.distanza==='string' && s.distanza.trim() &&
+    !/^(-|−|0+([.,]0+)?\s*(km|m)?$|n\/?[ad]$|null$|[—–]$)/i.test(s.distanza.trim()) &&
+    ['Competitiva','Non competitiva'].includes(s.tipo);
+}
+
+function prepareExtraction(r,url) {
+  if (!['review','partial'].includes(r?.status) || !Array.isArray(r.warnings) ||
+      !r.warnings.every(x=>typeof x==='string') ||
+      ![...raceFields,'email','descrizione_testo'].every(k=>r[k]===null || typeof r[k]==='string') ||
+      (r.data!==null && !calendarDate(r.data)) ||
+      (r.ora!==null && !/^([01]\d|2[0-3]):[0-5]\d$/.test(r.ora)) ||
+      !Array.isArray(r.slots) || !r.slots.every(editableProposal) ||
+      (url && r.regolamento!==url)) throw Error('Risposta non valida');
+  return {...r,descrizione_html:descriptionHTML(r.descrizione_testo)};
+}
+
+async function estraiDati() {
+  const id=++extractionId;
+  const stato=document.getElementById('estrat-stato');
+  const previous=document.getElementById('estrat-precedente');
+  if (datiEstratti) previous.textContent='Risultati precedenti con eventuali modifiche manuali.';
+  stato.textContent='⏳ Estrazione in corso…';
+  stato.className='estrattore-stato';
+  const testo=estrattoreTab==='testo' ? document.getElementById('estrat-testo').value.trim() : null;
+  const url=estrattoreTab==='url' ? document.getElementById('estrat-url').value.trim() : null;
+  const {pdf,pdfMime}=uploads[estrattoreTab] || {};
   try {
-    const result = await api('/estrai', 'POST', { testo, url, pdf, pdfMime });
-
-    if (result.error) {
-      stato.textContent = `❌ Errore: ${result.error}`;
-      stato.className = 'estrattore-stato err';
+    if (!testo && !url && !pdf) throw Error('Inserisci un testo, un URL o un file valido');
+    const response=await api('/estrai','POST',{testo,url,pdf,pdfMime});
+    if (id!==extractionId) return;
+    const result=prepareExtraction(response,url);
+    if ((manualChanges || Object.values(raceValues()).some(Boolean) || datiEstratti || slotRows().length>1) &&
+        !confirm('Sostituire tutti i dati e gli slot del modulo, incluse le modifiche manuali?')) {
+      stato.textContent='Operazione annullata. Nessun nuovo dato applicato.';
       return;
     }
-
-    datiEstratti = result;
-
-    if (result.nome) document.getElementById('gara-nome').value = result.nome;
-    if (result.data) document.getElementById('gara-data').value = result.data;
-    if (result.ora) document.getElementById('gara-ora').value = result.ora;
-    if (result.localita) document.getElementById('gara-localita').value = result.localita;
-    if (result.distanza) document.getElementById('gara-distanza').value = result.distanza;
-    if (result.sito) document.getElementById('gara-sito').value = result.sito;
-    if (result.facebook) document.getElementById('gara-facebook').value = result.facebook;
-    if (result.regolamento) document.getElementById('gara-regolamento').value = result.regolamento;
-
-    if (result.slots && result.slots.length > 0) {
-      document.getElementById('slots-container').innerHTML = '';
-      slotCount = 0;
-      result.slots.forEach(s => addSlot(s));
-    }
-
-    popolaDatiSito(result);
-    document.getElementById('dati-sito-box').style.display = 'block';
-
-    stato.textContent = '✅ Dati estratti! Controlla il pannello giallo, poi clicca Salva.';
-    stato.className = 'estrattore-stato ok';
-
+    for (const k of raceFields) document.getElementById('gara-'+k).value=result[k] ?? '';
+    document.getElementById('slots-container').innerHTML='';
+    slotCount=0;
+    document.getElementById('gara-email').value=result.email ?? '';
+    document.getElementById('gara-descrizione').value=result.descrizione_testo ?? '';
+    document.getElementById('estrat-completa').hidden=false;
+    previous.textContent='';
+    datiEstratti=result;
+    result.slots.forEach(s=>addSlot(s,true));
+    manualChanges=false;
+    refreshPreview();
+    document.getElementById('dati-sito-box').style.display='block';
+    document.getElementById('estrat-avvisi').textContent=result.warnings.join('\n');
+    const partial=result.status==='partial';
+    stato.textContent=partial ? '⚠️ Estrazione parziale. Verifica gli avvisi e completa i dati.' :
+      'Dati proposti. Confrontali con il regolamento prima di salvare.';
+    stato.className='estrattore-stato '+(partial ? 'warn' : 'ok');
   } catch (err) {
-    stato.textContent = `❌ Errore: ${err.message}`;
-    stato.className = 'estrattore-stato err';
+    if (id!==extractionId) return;
+    stato.textContent='Errore. '+err.message+'. Nessun nuovo dato applicato.';
+    stato.className='estrattore-stato err';
   }
 }
 
@@ -745,7 +818,7 @@ function popolaDatiSito(r) {
   set('ds-sito', r.sito);
   set('ds-facebook', r.facebook);
   set('ds-regolamento', r.regolamento);
-  const safeHtml = esc(r.descrizione_html).replace(/&lt;(\/?(?:p|b)|br\/?)&gt;/gi, '<$1>');
+  const safeHtml = r.status || r.descrizione_html===descriptionHTML(r.descrizione_testo) ? r.descrizione_html : esc(r.descrizione_html).replace(/&lt;(\/?(?:p|b)|br\/?)&gt;/gi, '<$1>');
   set('ds-html', safeHtml);
 
   const tbody = document.getElementById('ds-slots');
@@ -757,7 +830,7 @@ function popolaDatiSito(r) {
         <td>${esc(s.scadenza_reale ? formattaData(s.scadenza_reale) : '—')}</td>
         <td><strong style="color:#1a472a">${esc(s.scadenza ? formattaData(s.scadenza) : '—')}</strong></td>
         <td>€ ${esc(s.importo || '—')}</td>
-        <td>${esc(s.distanza || r.distanza || '—')}</td>
+        <td>${esc(s.distanza || '—')}</td>
         <td>${esc(s.tipo || '—')}</td>
       </tr>
     `).join('');
@@ -809,8 +882,15 @@ function openModalGara(id = null) {
   document.getElementById('estrat-testo').value = '';
   document.getElementById('estrat-url').value = '';
   document.getElementById('dati-sito-box').style.display = 'none';
-  pdfBase64 = null;
-  pdfMimeType = null;
+  invalidateExtraction();
+  manualChanges = false;
+  uploads = {};
+  document.getElementById('estrat-completa').hidden=true;
+  document.getElementById('gara-email').value='';
+  document.getElementById('gara-descrizione').value='';
+  for (const kind of ['pdf','img']) document.getElementById(kind+'-input').value='';
+  document.getElementById('estrat-precedente').textContent='';
+  document.getElementById('estrat-avvisi').textContent='';
   slotCount = 0;
   datiEstratti = null;
 
@@ -867,11 +947,12 @@ function openModalGara(id = null) {
   document.getElementById('modal-gara').classList.add('open');
 }
 
-function addSlot(data = null) {
+function addSlot(data = null, extracted = false) {
   slotCount++;
   const n = slotCount;
   const div = document.createElement('div');
   div.className = 'slot-row';
+  div.extracted = extracted;
   div.originalSlot = gare.find(g => g.id === document.getElementById('gara-id').value)?.slots?.includes(data) ? data : null;
   div.id = `slot-${n}`;
   div.style.gridTemplateColumns = '1fr 1fr 1fr 1fr 1fr 1fr auto';
@@ -899,36 +980,33 @@ function addSlot(data = null) {
     <div class="form-group">
       <label>Tipo</label>
       <select id="slot-tipo-${n}">
+        ${extracted && !data?.tipo ? '<option value="" selected>Seleziona categoria</option>' : ''}
         <option ${data?.tipo === 'Competitiva' ? 'selected' : ''}>Competitiva</option>
         <option ${data?.tipo === 'Non competitiva' ? 'selected' : ''}>Non competitiva</option>
       </select>
     </div>
-    <button class="btn btn-danger" onclick="document.getElementById('slot-${n}').remove()" style="height:36px;">✕</button>
+    <button class="btn btn-danger" onclick="document.getElementById('slot-${n}').remove(); manualChanges=true; refreshPreview()" style="height:36px;">✕</button>
   `;
   document.getElementById('slots-container').appendChild(div);
+  if (!data) refreshPreview();
 }
 
 async function salvaGara() {
   const nome = document.getElementById('gara-nome').value.trim();
   if (!nome) { alert('Il nome della gara è obbligatorio.'); return; }
 
-  const slots = [];
-  document.querySelectorAll('#slots-container .slot-row').forEach(row => {
-    const n = row.id.split('-')[1];
-    const scadenza = document.getElementById(`slot-scadenza-${n}`).value;
-    if (scadenza) {
-      slots.push({
-        ...row.originalSlot,
-        inizio: document.getElementById(`slot-inizio-${n}`).value,
-        scadenza,
-        scadenza_reale: document.getElementById(`slot-scadenza-reale-${n}`).value,
-        importo: document.getElementById(`slot-importo-${n}`).value,
-        distanza: document.getElementById(`slot-distanza-${n}`).value,
-        tipo: document.getElementById(`slot-tipo-${n}`).value,
-      });
-    }
-  });
+  if (datiEstratti?.status) refreshPreview();
+  const rows=slotRows();
+  const slots=rows.map(slotValues);
+  const invalid=rows.find((row,i)=>row.extracted && !validProposal(slots[i],raceValues().data));
+  if (invalid) {
+    alert('Slot estratto non valido (n. '+invalid.id.split('-')[1]+'). Verifica date, quota, distanza e categoria oppure rimuovi lo slot.');
+    return;
+  }
+  if (datiEstratti?.status==='partial' &&
+      !confirm('Hai verificato i dati mancanti e le eventuali esclusioni indicate nel pannello?')) return;
 
+  invalidateExtraction();
   const id = document.getElementById('gara-id').value || crypto.randomUUID();
   const previous = gare.find(g => g.id === id);
   const gara = {
@@ -943,8 +1021,8 @@ async function salvaGara() {
     regolamento: document.getElementById('gara-regolamento').value,
     descrizione_html: datiEstratti?.descrizione_html || '',
     descrizione_testo: datiEstratti?.descrizione_testo || '',
-    email: datiEstratti?.email ?? previous?.email ?? '',
-    slots,
+    email: datiEstratti?.status ? (datiEstratti.email || '') : (previous?.email ?? ''),
+    slots:slots.filter(s=>s.scadenza),
   };
 
   const idx = gare.findIndex(g => g.id === id);
@@ -1186,12 +1264,16 @@ async function marcaIscritto(id) {
 
 // ===== UTILITY =====
 function closeModal(id) {
+  if (id==='modal-gara') invalidateExtraction();
   document.getElementById(id).classList.remove('open');
 }
 
 document.querySelectorAll('.modal-overlay').forEach(overlay => {
   overlay.addEventListener('click', e => {
-    if (e.target === overlay) overlay.classList.remove('open');
+    if (e.target === overlay) {
+      if (overlay.id==='modal-gara') invalidateExtraction();
+      overlay.classList.remove('open');
+    }
   });
 });
 
