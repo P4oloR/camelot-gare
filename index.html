@@ -7,7 +7,7 @@
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: Arial, sans-serif; background: #f0f2f5; color: #333; }
-    
+
     #login-screen {
       display: flex; align-items: center; justify-content: center;
       min-height: 100vh; background: #1a472a;
@@ -47,11 +47,11 @@
     }
     nav button.active { border-bottom-color: #f0c040; font-weight: bold; }
     nav button:hover { background: rgba(255,255,255,0.1); }
-    
+
     .container { max-width: 1200px; margin: 0 auto; padding: 24px; }
     .section { display: none; }
     .section.active { display: block; }
-    
+
     .card {
       background: white; border-radius: 8px; padding: 20px;
       margin-bottom: 16px; box-shadow: 0 1px 4px rgba(0,0,0,0.1);
@@ -59,7 +59,7 @@
     .card h3 { font-size: 16px; margin-bottom: 4px; color: #1a472a; }
     .card-meta { font-size: 13px; color: #666; margin-bottom: 12px; }
     .card-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-    
+
     .btn {
       padding: 8px 16px; border: none; border-radius: 4px;
       cursor: pointer; font-size: 13px; font-weight: bold; text-decoration: none;
@@ -89,7 +89,7 @@
     }
     .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .form-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
-    
+
     .modal-overlay {
       display: none; position: fixed; inset: 0;
       background: rgba(0,0,0,0.5); z-index: 1000;
@@ -113,7 +113,7 @@
       gap: 8px; align-items: end; margin-bottom: 8px;
     }
     .slot-row .form-group { margin-bottom: 0; }
-    
+
     .badge {
       display: inline-block; padding: 2px 8px; border-radius: 12px;
       font-size: 11px; font-weight: bold;
@@ -125,10 +125,10 @@
 
     .search-bar { display: flex; gap: 8px; margin-bottom: 16px; align-items: center; }
     .search-bar input { flex: 1; padding: 8px 12px; border: 1px solid #ddd; border-radius: 4px; }
-    
+
     .top-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
     .top-bar h2 { font-size: 20px; color: #1a472a; }
-    
+
     .loading { text-align: center; padding: 40px; color: #666; }
     .empty { text-align: center; padding: 40px; color: #999; font-style: italic; }
 
@@ -193,7 +193,7 @@
     .slot-sito-table td { padding: 6px 8px; border-bottom: 1px solid #ffe082; }
     .slot-sito-table tr:hover td { background: #fffde7; }
   </style>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="./xlsx.js"></script>
 </head>
 <body>
 
@@ -208,6 +208,12 @@
   </div>
 </div>
 
+<div id="consultazione" hidden>
+  <h2>Solo lettura · Catalogo bloccato</h2>
+  <p>Iscritti al momento della lettura. Abbinamenti e gare da verificare. Rientra dopo il ripristino.</p>
+  <button onclick="doLogout()">Esci</button>
+  <pre id="elenco"></pre>
+</div>
 <div id="app-screen">
   <header>
     <h1>⚔️ Team Camelot — Gestione Gare</h1>
@@ -455,13 +461,6 @@
       </select>
     </div>
     <div class="form-group">
-      <label>Pagamento</label>
-      <select id="iscritto-pagamento">
-        <option value="Non pagato">Non pagato</option>
-        <option value="Pagato">Pagato</option>
-      </select>
-    </div>
-    <div class="form-group">
       <label>Note</label>
       <textarea id="iscritto-note" rows="3" placeholder="Note aggiuntive..."></textarea>
     </div>
@@ -489,48 +488,103 @@ async function doLogin() {
   const pass = document.getElementById('login-pass').value.trim();
   if (!user || !pass) { document.getElementById('login-error').textContent = 'Inserisci username e password.'; return; }
   if (!['root', 'team', 'paolo', 'edwige'].includes(user)) { document.getElementById('login-error').textContent = 'Username non valido.'; return; }
+  document.getElementById('login-pass').value = '';
   TOKEN = pass;
-  const ok = await testToken();
-  if (!ok) { document.getElementById('login-error').textContent = 'Password non corretta.'; TOKEN = null; return; }
-  localStorage.setItem('camelot_token', pass);
-  avviaApp();
-}
-
-async function testToken() {
+  document.body.inert = true;
   try {
-    const r = await fetch(`${WORKER_URL}/gare`, { headers: { 'Authorization': `Bearer ${TOKEN}` } });
-    return r.ok;
-  } catch { return false; }
+    await caricaDati();
+    document.getElementById('login-screen').style.display = 'none';
+  } catch (e) {
+    TOKEN = null;
+    document.getElementById('login-error').textContent = e.message === 'auth'
+      ? 'Accesso negato.' : 'Archivi non disponibili o cambiati. Riprova.';
+  } finally {
+    document.body.inert = false;
+  }
 }
 
 function doLogout() {
   localStorage.removeItem('camelot_token');
   TOKEN = null;
+  location.reload();
   document.getElementById('login-screen').style.display = 'flex';
   document.getElementById('app-screen').style.display = 'none';
 }
 
-async function avviaApp() {
-  document.getElementById('login-screen').style.display = 'none';
-  document.getElementById('app-screen').style.display = 'block';
-  await caricaDati();
-}
+let readOnly = false;
 
 // ===== API =====
+
+function esc(value) {
+  return String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;')
+    .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+}
+
+const versions = {};
 async function api(path, method = 'GET', body = null) {
-  const opts = { method, headers: { 'Authorization': `Bearer ${TOKEN}`, 'Content-Type': 'application/json' } };
-  if (body) opts.body = JSON.stringify(body);
-  const r = await fetch(`${WORKER_URL}${path}`, opts);
-  return r.json();
+  if (readOnly) throw new Error('Solo lettura');
+  const headers = {Authorization: 'Bearer ' + TOKEN, 'Content-Type':'application/json'};
+  const archive = path !== '/estrai';
+  if (archive && body) headers['If-Match'] = versions[path];
+  try {
+    const r = await fetch(WORKER_URL + path, {method, headers, redirect:'error',
+      body: body ? JSON.stringify(body) : undefined});
+    if (!r.ok) throw new Error([409,412].includes(r.status)
+      ? 'Modifica concorrente. Controlla la versione aggiornata.' : 'Errore HTTP ' + r.status);
+    const data = await r.json();
+    if (archive) {
+      const tag = r.headers.get('ETag');
+      if (!tag || (body ? !data.ok : !Array.isArray(data))) throw new Error('Risposta non valida');
+      versions[path] = tag;
+      if (data.warning) alert('Catalogo salvato. Verificare esportazione scadenze.');
+    }
+    return data;
+  } catch (e) {
+    if (archive) {
+      document.body.inert = true;
+      alert(e.message + ' Ricarico gli archivi. Verifica prima di ripetere.');
+      location.reload();
+    }
+    throw e;
+  }
+}
+
+// Impedisce altre modifiche locali durante il salvataggio.
+async function save(path, rows) {
+  document.body.inert = true;
+  await api(path, 'POST', rows);
+  if (path === '/gare') {
+    try { await caricaDati(); }
+    catch { alert('Verificare il catalogo salvato. Ricarico.'); location.reload(); return; }
+  }
+  document.body.inert = false;
 }
 
 async function caricaDati() {
-  gare = await api('/gare') || [];
-  iscritti = await api('/iscritti') || [];
+  const r = await fetch(WORKER_URL + '/consultazione', {redirect:'error',
+    headers:{Authorization:'Bearer ' + TOKEN}});
+  if (!r.ok) throw new Error([401,403].includes(r.status) ? 'auth' : 'storage');
+  const data = await r.json();
+  if (data.locked === true) {
+    readOnly = true;
+    TOKEN = null;
+    document.getElementById('app-screen').style.display = 'none';
+    document.getElementById('elenco').textContent = data.rows.map(i =>
+      [i.nome,i.stato].join(' — ')).join('\n');
+    document.getElementById('consultazione').hidden = false;
+    return;
+  }
+  if (data.locked !== false || !Array.isArray(data.gare) || !Array.isArray(data.iscritti)
+      || !data.gareTag || !data.iscrittiTag) throw new Error('storage');
+  gare = data.gare;
+  iscritti = data.iscritti;
+  versions['/gare'] = data.gareTag;
+  versions['/iscritti'] = data.iscrittiTag;
   renderGare();
   renderIscritti();
   renderDaIscrivere();
   renderScadute();
+  document.getElementById("app-screen").style.display = "block";
 }
 
 // ===== NAVIGAZIONE =====
@@ -573,7 +627,7 @@ function caricaPdf(file) {
     document.getElementById('pdf-dropzone').classList.add('has-file');
     document.getElementById('pdf-dropzone-content').innerHTML = `
       <div style="font-size:40px;">✅</div>
-      <p class="pdf-nome">${file.name}</p>
+      <p class="pdf-nome">${esc(file.name)}</p>
       <p style="font-size:11px;color:#666;margin-top:4px;">${(file.size/1024/1024).toFixed(2)} MB — clicca per cambiare</p>
     `;
   };
@@ -601,7 +655,7 @@ function caricaImg(file) {
     document.getElementById('img-dropzone').classList.add('has-file');
     document.getElementById('img-dropzone-content').innerHTML = `
       <div style="font-size:40px;">✅</div>
-      <p class="pdf-nome">${file.name}</p>
+      <p class="pdf-nome">${esc(file.name)}</p>
       <p style="font-size:11px;color:#666;margin-top:4px;">${(file.size/1024/1024).toFixed(2)} MB — clicca per cambiare</p>
     `;
   };
@@ -691,19 +745,20 @@ function popolaDatiSito(r) {
   set('ds-sito', r.sito);
   set('ds-facebook', r.facebook);
   set('ds-regolamento', r.regolamento);
-  set('ds-html', r.descrizione_html);
+  const safeHtml = esc(r.descrizione_html).replace(/&lt;(\/?(?:p|b)|br\/?)&gt;/gi, '<$1>');
+  set('ds-html', safeHtml);
 
   const tbody = document.getElementById('ds-slots');
   if (r.slots && r.slots.length > 0) {
     tbody.innerHTML = r.slots.map((s, i) => `
       <tr>
-        <td>${i + 1}</td>
-        <td>${s.inizio ? formattaData(s.inizio) : '—'}</td>
-        <td>${s.scadenza_reale ? formattaData(s.scadenza_reale) : '—'}</td>
-        <td><strong style="color:#1a472a">${s.scadenza ? formattaData(s.scadenza) : '—'}</strong></td>
-        <td>€ ${s.importo || '—'}</td>
-        <td>${s.distanza || r.distanza || '—'}</td>
-        <td>${s.tipo || '—'}</td>
+        <td>${esc(i + 1)}</td>
+        <td>${esc(s.inizio ? formattaData(s.inizio) : '—')}</td>
+        <td>${esc(s.scadenza_reale ? formattaData(s.scadenza_reale) : '—')}</td>
+        <td><strong style="color:#1a472a">${esc(s.scadenza ? formattaData(s.scadenza) : '—')}</strong></td>
+        <td>€ ${esc(s.importo || '—')}</td>
+        <td>${esc(s.distanza || r.distanza || '—')}</td>
+        <td>${esc(s.tipo || '—')}</td>
       </tr>
     `).join('');
   } else {
@@ -725,24 +780,24 @@ function copiaCampo(id, btn) {
 function renderGare() {
   const search = document.getElementById('search-gare').value.toLowerCase();
   const oggi = dataOggi();
-  const filtered = gare.filter(g => g.nome.toLowerCase().includes(search) && (!g.data || g.data >= oggi));
+  const filtered = gare.filter(g => (g.nome || '').toLowerCase().includes(search) && (!g.data || g.data >= oggi));
   const el = document.getElementById('lista-gare');
   if (filtered.length === 0) { el.innerHTML = '<div class="empty">Nessuna gara trovata.</div>'; return; }
   el.innerHTML = filtered.map(g => {
     const nIscritti = iscritti.filter(i => i.garaId === g.id).length;
     return `<div class="card">
-      <h3>${g.nome}</h3>
+      <h3>${esc(g.nome)}</h3>
       <div class="card-meta">
-        📅 ${g.data || 'N/D'} ${g.ora || ''} &nbsp;|&nbsp;
-        📍 ${g.localita || 'N/D'} &nbsp;|&nbsp;
-        🏃 ${g.distanza || 'N/D'} &nbsp;|&nbsp;
-        🎟️ ${(g.slots||[]).length} slot &nbsp;|&nbsp;
-        👥 ${nIscritti} iscritti
+        📅 ${esc(g.data || 'N/D')} ${esc(g.ora || '')} &nbsp;|&nbsp;
+        📍 ${esc(g.localita || 'N/D')} &nbsp;|&nbsp;
+        🏃 ${esc(g.distanza || 'N/D')} &nbsp;|&nbsp;
+        🎟️ ${esc((g.slots||[]).length)} slot &nbsp;|&nbsp;
+        👥 ${esc(nIscritti)} iscritti
       </div>
       <div class="card-actions">
-        <button class="btn btn-warning" onclick="openModalGara('${g.id}')">✏️ Modifica</button>
-        <button class="btn btn-danger" onclick="eliminaGara('${g.id}')">🗑️ Elimina</button>
-        ${g.sito ? `<a href="${g.sito}" target="_blank" class="btn btn-secondary">🌐 Sito</a>` : ''}
+        <button class="btn btn-warning" data-id="${esc(g.id)}" onclick="openModalGara(this.dataset.id)">✏️ Modifica</button>
+        <button class="btn btn-danger" data-id="${esc(g.id)}" onclick="eliminaGara(this.dataset.id)">🗑️ Elimina</button>
+        ${typeof g.sito === 'string' && /^https?:\/\//i.test(g.sito) ? `<a href="${esc(g.sito)}" rel="noopener noreferrer" target="_blank" class="btn btn-secondary">🌐 Sito</a>` : ''}
       </div>
     </div>`;
   }).join('');
@@ -817,28 +872,29 @@ function addSlot(data = null) {
   const n = slotCount;
   const div = document.createElement('div');
   div.className = 'slot-row';
+  div.originalSlot = gare.find(g => g.id === document.getElementById('gara-id').value)?.slots?.includes(data) ? data : null;
   div.id = `slot-${n}`;
   div.style.gridTemplateColumns = '1fr 1fr 1fr 1fr 1fr 1fr auto';
   div.innerHTML = `
     <div class="form-group">
       <label>Inizio Slot ${n}</label>
-      <input type="date" id="slot-inizio-${n}" value="${data?.inizio || ''}" />
+      <input type="date" id="slot-inizio-${esc(n)}" value="${esc(data?.inizio || '')}" />
     </div>
     <div class="form-group">
       <label>Scadenza (-4gg)</label>
-      <input type="date" id="slot-scadenza-${n}" value="${data?.scadenza || ''}" />
+      <input type="date" id="slot-scadenza-${esc(n)}" value="${esc(data?.scadenza || '')}" />
     </div>
     <div class="form-group">
       <label>Scadenza Reale</label>
-      <input type="date" id="slot-scadenza-reale-${n}" value="${data?.scadenza_reale || ''}" />
+      <input type="date" id="slot-scadenza-reale-${esc(n)}" value="${esc(data?.scadenza_reale || '')}" />
     </div>
     <div class="form-group">
       <label>Importo (€)</label>
-      <input type="number" id="slot-importo-${n}" step="0.01" value="${data?.importo || ''}" />
+      <input type="number" id="slot-importo-${esc(n)}" step="0.01" value="${esc(data?.importo ?? '')}" />
     </div>
     <div class="form-group">
       <label>Distanza</label>
-      <input type="text" id="slot-distanza-${n}" placeholder="es. 100 Km" value="${data?.distanza || ''}" />
+      <input type="text" id="slot-distanza-${esc(n)}" placeholder="es. 100 Km" value="${esc(data?.distanza || '')}" />
     </div>
     <div class="form-group">
       <label>Tipo</label>
@@ -862,6 +918,7 @@ async function salvaGara() {
     const scadenza = document.getElementById(`slot-scadenza-${n}`).value;
     if (scadenza) {
       slots.push({
+        ...row.originalSlot,
         inizio: document.getElementById(`slot-inizio-${n}`).value,
         scadenza,
         scadenza_reale: document.getElementById(`slot-scadenza-reale-${n}`).value,
@@ -872,8 +929,10 @@ async function salvaGara() {
     }
   });
 
-  const id = document.getElementById('gara-id').value || Date.now().toString();
+  const id = document.getElementById('gara-id').value || crypto.randomUUID();
+  const previous = gare.find(g => g.id === id);
   const gara = {
+    ...previous,
     id, nome,
     data: document.getElementById('gara-data').value,
     ora: document.getElementById('gara-ora').value,
@@ -884,24 +943,23 @@ async function salvaGara() {
     regolamento: document.getElementById('gara-regolamento').value,
     descrizione_html: datiEstratti?.descrizione_html || '',
     descrizione_testo: datiEstratti?.descrizione_testo || '',
-    email: datiEstratti?.email || '',
+    email: datiEstratti?.email ?? previous?.email ?? '',
     slots,
   };
 
   const idx = gare.findIndex(g => g.id === id);
   if (idx >= 0) gare[idx] = gara; else gare.push(gara);
 
-  await api('/gare', 'POST', gare);
+  await save('/gare', gare);
   closeModal('modal-gara');
   renderGare();
 }
 
 async function eliminaGara(id) {
+  if (iscritti.some(i => i.garaId === id)) return alert('Gara con iscritti. Verificare prima le iscrizioni.');
   if (!confirm('Eliminare questa gara?')) return;
   gare = gare.filter(g => g.id !== id);
-  iscritti = iscritti.filter(i => i.garaId !== id);
-  await api('/gare', 'POST', gare);
-  await api('/iscritti', 'POST', iscritti);
+  await save('/gare', gare);
   renderGare();
   renderIscritti();
   renderDaIscrivere();
@@ -916,7 +974,7 @@ let sortDaIscrivereCampo = 'gara'; // 'gara' o 'nome'
 function renderIscritti() {
   const search = document.getElementById('search-iscritti').value.toLowerCase();
   let filtered = iscritti.filter(i =>
-    i.nome.toLowerCase().includes(search) ||
+    (i.nome || '').toLowerCase().includes(search) ||
     (gare.find(g => g.id === i.garaId)?.nome || '').toLowerCase().includes(search)
   );
   filtered = filtered.sort((a, b) => {
@@ -938,24 +996,22 @@ function renderIscritti() {
     <thead><tr>
       <th style="cursor:pointer" onclick="if(sortIscrittiCampo==='nome'){sortIscrittiAsc=!sortIscrittiAsc;}else{sortIscrittiCampo='nome';sortIscrittiAsc=true;}renderIscritti()">Nominativo${arrowNome}</th>
       <th style="cursor:pointer" onclick="if(sortIscrittiCampo==='gara'){sortIscrittiAsc=!sortIscrittiAsc;}else{sortIscrittiCampo='gara';sortIscrittiAsc=true;}renderIscritti()">Gara${arrowGara}</th>
-      <th>Slot Scadenza</th><th>Stato</th><th>Pagamento</th>
+      <th>Slot Scadenza</th><th>Stato</th>
       <th>Data Iscrizione</th><th>Data Uff.</th><th>Azioni</th>
     </tr></thead>
     <tbody>${filtered.map(i => {
       const gara = gare.find(g => g.id === i.garaId);
       const statoClass = i.stato === 'Iscritto ufficialmente' ? 'badge-green' : 'badge-orange';
-      const pagClass = i.pagamento === 'Pagato' ? 'badge-green' : 'badge-red';
       return `<tr>
-        <td>${i.nome}</td>
-        <td>${gara?.nome || 'N/D'}</td>
-        <td>${i.slotScadenza || 'N/D'}</td>
-        <td><span class="badge ${statoClass}">${i.stato}</span></td>
-        <td><span class="badge ${pagClass}">${i.pagamento}</span></td>
-        <td><span class="badge badge-blue">${i.dataIscrizione || '—'}</span></td>
-        <td><span class="badge ${i.dataIscrizioneUfficiale ? 'badge-green' : 'badge-orange'}">${i.dataIscrizioneUfficiale || '—'}</span></td>
+        <td>${esc(i.nome)}</td>
+        <td>${esc(gara?.nome || 'N/D')}</td>
+        <td>${esc(i.slotScadenza || 'N/D')}</td>
+        <td><span class="badge ${esc(statoClass)}">${esc(i.stato)}</span></td>
+        <td><span class="badge badge-blue">${esc(i.dataIscrizione || '—')}</span></td>
+        <td><span class="badge ${esc(i.dataIscrizioneUfficiale ? 'badge-green' : 'badge-orange')}">${esc(i.dataIscrizioneUfficiale || '—')}</span></td>
         <td>
-          <button class="btn btn-warning" onclick="openModalIscritto('${i.id}')">✏️</button>
-          <button class="btn btn-danger" onclick="eliminaIscritto('${i.id}')">🗑️</button>
+          <button class="btn btn-warning" data-id="${esc(i.id)}" onclick="openModalIscritto(this.dataset.id)">✏️</button>
+          <button class="btn btn-danger" data-id="${esc(i.id)}" onclick="eliminaIscritto(this.dataset.id)">🗑️</button>
         </td>
       </tr>`;
     }).join('')}</tbody>
@@ -963,24 +1019,23 @@ function renderIscritti() {
 }
 
 function openModalIscritto(id = null) {
+  if (id !== null && (!id || !iscritti.some(i => i.id === id))) return alert('Verificare ID storico.');
   const selGara = document.getElementById('iscritto-gara');
-  selGara.innerHTML = gare.map(g => `<option value="${g.id}">${g.nome}</option>`).join('');
+  selGara.innerHTML = gare.map(g => `<option value="${esc(g.id)}">${esc(g.nome)}</option>`).join('');
   if (id) {
     const i = iscritti.find(x => x.id === id);
     document.getElementById('modal-iscritto-title').textContent = 'Modifica Iscritto';
     document.getElementById('iscritto-id').value = i.id;
     document.getElementById('iscritto-nome').value = i.nome;
     selGara.value = i.garaId;
-    aggiornaSlotSelect(i.garaId, i.slotScadenza);
+    aggiornaSlotSelect(i.garaId, i);
     document.getElementById('iscritto-stato').value = i.stato;
-    document.getElementById('iscritto-pagamento').value = i.pagamento;
     document.getElementById('iscritto-note').value = i.note || '';
   } else {
     document.getElementById('modal-iscritto-title').textContent = 'Nuovo Iscritto';
     document.getElementById('iscritto-id').value = '';
     document.getElementById('iscritto-nome').value = '';
     document.getElementById('iscritto-stato').value = 'Da iscrivere';
-    document.getElementById('iscritto-pagamento').value = 'Non pagato';
     document.getElementById('iscritto-note').value = '';
     if (gare.length > 0) aggiornaSlotSelect(gare[0].id);
   }
@@ -991,11 +1046,20 @@ function openModalIscritto(id = null) {
 function aggiornaSlotSelect(garaId, selected = null) {
   const gara = gare.find(g => g.id === garaId);
   const sel = document.getElementById('iscritto-slot');
-  sel.innerHTML = (gara?.slots || []).map(s => {
-    const slotData = JSON.stringify({ scadenza: s.scadenza, importo: s.importo, distanza: s.distanza || '', tipo: s.tipo });
-    const isSelected = s.scadenza === selected ? 'selected' : '';
-    return `<option value='${slotData}' ${isSelected}>Scad. ${s.scadenza} — €${s.importo} — ${s.distanza || ''} — ${s.tipo}</option>`;
+  const current = selected ? '<option value="keep" selected>Mantieni slot attuale (' +
+    esc(selected.slotScadenza) + ' ' + esc(selected.slotDistanza) + ' ' + esc(selected.slotTipo) + ')</option>' : '';
+  sel.innerHTML = current + (gara?.slots || []).map((s,index) => {
+    const slotData = JSON.stringify({ index, scadenza: s.scadenza, importo: s.importo, distanza: s.distanza || '', tipo: s.tipo });
+
+    return `<option value='${esc(slotData)}'>Scad. ${esc(s.scadenza)} — €${esc(s.importo)} — ${esc(s.distanza || '')} — ${esc(s.tipo)}</option>`;
   }).join('') || '<option value="">Nessuno slot</option>';
+}
+
+function dataUfficialePerStato(esistente, stato, dataIscrizione) {
+  const ufficiale = 'Iscritto ufficialmente';
+  const precedente = esistente ? esistente.dataIscrizioneUfficiale : null;
+  if (precedente || stato !== ufficiale || esistente?.stato === ufficiale) return precedente;
+  return esistente ? dataOggiLeggibile() : dataIscrizione;
 }
 
 async function salvaIscritto() {
@@ -1003,31 +1067,30 @@ async function salvaIscritto() {
   if (!nome) { alert('Il nominativo è obbligatorio.'); return; }
   const id = document.getElementById('iscritto-id').value;
   const esistente = id ? iscritti.find(i => i.id === id) : null;
-  const nuovoId = id || Date.now().toString();
+  const nuovoId = id || crypto.randomUUID();
   const garaId = document.getElementById('iscritto-gara').value;
-  let slotScadenza = '', slotImporto = '', slotDistanza = '', slotTipo = '';
-  try {
-    const slotRaw = document.getElementById('iscritto-slot').value;
-    const slotParsed = JSON.parse(slotRaw);
-    slotScadenza = slotParsed.scadenza || '';
-    slotImporto = slotParsed.importo || '';
-    slotDistanza = slotParsed.distanza || '';
-    slotTipo = slotParsed.tipo || '';
-  } catch {
-    slotScadenza = document.getElementById('iscritto-slot').value;
+  if (!garaId) return alert('Selezionare una gara valida.');
+  const raw = document.getElementById('iscritto-slot').value;
+  let fields = {};
+  if (raw !== 'keep') {
+    const s = JSON.parse(raw || '{}');
+    fields = {slotScadenza:s.scadenza || '', slotImporto:s.importo ?? '',
+      slotDistanza:s.distanza || '', slotTipo:s.tipo || '',
+      slotRef:raw ? {catalog:versions['/gare'], index:s.index} : null};
   }
+  const stato = document.getElementById('iscritto-stato').value;
+  const dataIscrizione = esistente ? esistente.dataIscrizione : dataOggiLeggibile();
   const iscritto = {
+    ...esistente, ...fields,
     id: nuovoId, nome, garaId,
-    slotScadenza, slotImporto, slotDistanza, slotTipo,
-    stato: document.getElementById('iscritto-stato').value,
-    pagamento: document.getElementById('iscritto-pagamento').value,
+    stato,
     note: document.getElementById('iscritto-note').value,
-    dataIscrizione: esistente?.dataIscrizione || dataOggiLeggibile(),
-    dataIscrizioneUfficiale: esistente?.dataIscrizioneUfficiale || null,
+    dataIscrizione,
+    dataIscrizioneUfficiale: dataUfficialePerStato(esistente, stato, dataIscrizione),
   };
   const idx = iscritti.findIndex(i => i.id === nuovoId);
   if (idx >= 0) iscritti[idx] = iscritto; else iscritti.push(iscritto);
-  await api('/iscritti', 'POST', iscritti);
+  await save('/iscritti', iscritti);
   closeModal('modal-iscritto');
   renderIscritti();
   renderDaIscrivere();
@@ -1036,7 +1099,7 @@ async function salvaIscritto() {
 async function eliminaIscritto(id) {
   if (!confirm('Eliminare questo iscritto?')) return;
   iscritti = iscritti.filter(i => i.id !== id);
-  await api('/iscritti', 'POST', iscritti);
+  await save('/iscritti', iscritti);
   renderIscritti();
   renderDaIscrivere();
 }
@@ -1046,24 +1109,24 @@ function renderScadute() {
   const oggi = dataOggi();
   const filtered = gare.filter(g =>
     g.data && g.data < oggi &&
-    g.nome.toLowerCase().includes(search)
+    (g.nome || '').toLowerCase().includes(search)
   ).sort((a, b) => b.data.localeCompare(a.data));
   const el = document.getElementById('lista-scadute');
   if (filtered.length === 0) { el.innerHTML = '<div class="empty">Nessuna gara scaduta.</div>'; return; }
   el.innerHTML = filtered.map(g => {
     const nIscritti = iscritti.filter(i => i.garaId === g.id).length;
     return `<div class="card" style="opacity:0.7;">
-      <h3>${g.nome}</h3>
+      <h3>${esc(g.nome)}</h3>
       <div class="card-meta">
-        📅 ${g.data || 'N/D'} ${g.ora || ''} &nbsp;|&nbsp;
-        📍 ${g.localita || 'N/D'} &nbsp;|&nbsp;
-        🏃 ${g.distanza || 'N/D'} &nbsp;|&nbsp;
-        👥 ${nIscritti} iscritti
+        📅 ${esc(g.data || 'N/D')} ${esc(g.ora || '')} &nbsp;|&nbsp;
+        📍 ${esc(g.localita || 'N/D')} &nbsp;|&nbsp;
+        🏃 ${esc(g.distanza || 'N/D')} &nbsp;|&nbsp;
+        👥 ${esc(nIscritti)} iscritti
       </div>
       <div class="card-actions">
-        <button class="btn btn-warning" onclick="openModalGara('${g.id}')">✏️ Modifica</button>
-        <button class="btn btn-danger" onclick="eliminaGara('${g.id}')">🗑️ Elimina</button>
-        ${g.sito ? `<a href="${g.sito}" target="_blank" class="btn btn-secondary">🌐 Sito</a>` : ''}
+        <button class="btn btn-warning" data-id="${esc(g.id)}" onclick="openModalGara(this.dataset.id)">✏️ Modifica</button>
+        <button class="btn btn-danger" data-id="${esc(g.id)}" onclick="eliminaGara(this.dataset.id)">🗑️ Elimina</button>
+        ${typeof g.sito === 'string' && /^https?:\/\//i.test(g.sito) ? `<a href="${esc(g.sito)}" rel="noopener noreferrer" target="_blank" class="btn btn-secondary">🌐 Sito</a>` : ''}
       </div>
     </div>`;
   }).join('');
@@ -1094,19 +1157,17 @@ function renderDaIscrivere() {
     <thead><tr>
       <th style="cursor:pointer" onclick="if(sortDaIscrivereCampo==='nome'){sortDaIscrivereAsc=!sortDaIscrivereAsc;}else{sortDaIscrivereCampo='nome';sortDaIscrivereAsc=true;}renderDaIscrivere()">Nominativo${arrowNomeD}</th>
       <th style="cursor:pointer" onclick="if(sortDaIscrivereCampo==='gara'){sortDaIscrivereAsc=!sortDaIscrivereAsc;}else{sortDaIscrivereCampo='gara';sortDaIscrivereAsc=true;}renderDaIscrivere()">Gara${arrowGaraD}</th>
-      <th>Scadenza Slot</th><th>Pagamento</th><th>Data Iscrizione</th><th>Note</th><th>Azioni</th>
+      <th>Scadenza Slot</th><th>Data Iscrizione</th><th>Note</th><th>Azioni</th>
     </tr></thead>
     <tbody>${daIscrivere.map(i => {
       const gara = gare.find(g => g.id === i.garaId);
-      const pagClass = i.pagamento === 'Pagato' ? 'badge-green' : 'badge-red';
       return `<tr>
-        <td><strong>${i.nome}</strong></td>
-        <td>${gara?.nome || 'N/D'}</td>
-        <td>${i.slotScadenza || 'N/D'}</td>
-        <td><span class="badge ${pagClass}">${i.pagamento}</span></td>
-        <td><span class="badge badge-blue">${i.dataIscrizione || '—'}</span></td>
-        <td>${i.note || ''}</td>
-        <td><button class="btn btn-success" onclick="marcaIscritto('${i.id}')">✅ Iscritto</button></td>
+        <td><strong>${esc(i.nome)}</strong></td>
+        <td>${esc(gara?.nome || 'N/D')}</td>
+        <td>${esc(i.slotScadenza || 'N/D')}</td>
+        <td><span class="badge badge-blue">${esc(i.dataIscrizione || '—')}</span></td>
+        <td>${esc(i.note || '')}</td>
+        <td><button class="btn btn-success" data-id="${esc(i.id)}" onclick="marcaIscritto(this.dataset.id)">✅ Iscritto</button></td>
       </tr>`;
     }).join('')}</tbody>
   </table>`;
@@ -1115,9 +1176,10 @@ function renderDaIscrivere() {
 async function marcaIscritto(id) {
   const i = iscritti.find(x => x.id === id);
   if (!i) return;
-  i.stato = 'Iscritto ufficialmente';
-  i.dataIscrizioneUfficiale = dataOggiLeggibile();
-  await api('/iscritti', 'POST', iscritti);
+  const stato = 'Iscritto ufficialmente';
+  i.dataIscrizioneUfficiale = dataUfficialePerStato(i, stato);
+  i.stato = stato;
+  await save('/iscritti', iscritti);
   renderIscritti();
   renderDaIscrivere();
 }
@@ -1145,20 +1207,16 @@ function exportIscritti() {
       'Nominativo': i.nome || '',
       'Gara': gara?.nome || '',
       'Distanza': i.slotDistanza || '',
-      'Importo (€)': i.slotImporto || '',
+      'Importo (€)': i.slotImporto ?? '',
       'Tipo': i.slotTipo || '',
       'Scadenza Slot': i.slotScadenza || '',
       'Stato': i.stato || '',
-      'Pagamento': i.pagamento || '',
       'Data Iscrizione': i.dataIscrizione || '',
       'Data Iscrizione Ufficiale': i.dataIscrizioneUfficiale || '',
       'Note': i.note || '',
     };
   });
-  const ws = XLSX.utils.json_to_sheet(rows);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Iscritti');
-  XLSX.writeFile(wb, `ISCRITTI_${dataOggiFile()}.xlsx`);
+  downloadXlsx(rows, 'Iscritti', `ISCRITTI_${dataOggiFile()}.xlsx`);
 }
 
 function exportDaIscrivere() {
@@ -1171,18 +1229,14 @@ function exportDaIscrivere() {
       'Nominativo': i.nome || '',
       'Gara': gara?.nome || '',
       'Distanza': i.slotDistanza || '',
-      'Importo (€)': i.slotImporto || '',
+      'Importo (€)': i.slotImporto ?? '',
       'Tipo': i.slotTipo || '',
       'Scadenza Slot': i.slotScadenza || '',
-      'Pagamento': i.pagamento || '',
       'Data Iscrizione': i.dataIscrizione || '',
       'Note': i.note || '',
     };
   });
-  const ws = XLSX.utils.json_to_sheet(rows);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Da Iscrivere');
-  XLSX.writeFile(wb, `DA_ISCRIVERE_${dataOggiFile()}.xlsx`);
+  downloadXlsx(rows, 'Da Iscrivere', `DA_ISCRIVERE_${dataOggiFile()}.xlsx`);
 }
 
 function aggiornaFiltroGare() {
@@ -1192,19 +1246,14 @@ function aggiornaFiltroGare() {
   const garaIds = [...new Set(iscritti.filter(i => i.stato === 'Da iscrivere').map(i => i.garaId))];
   const opzioni = garaIds.map(id => {
     const gara = gare.find(g => g.id === id);
-    return `<option value="${id}">${gara?.nome || 'Gara sconosciuta'}</option>`;
+    return `<option value="${esc(id)}">${esc(gara?.nome || 'Gara sconosciuta')}</option>`;
   }).join('');
   sel.innerHTML = '<option value="">Tutte le gare</option>' + opzioni;
   if (valoreAttuale) sel.value = valoreAttuale; // ripristina la selezione
 }
 
-window.onload = async () => {
-  const token = localStorage.getItem('camelot_token');
-  if (token) {
-    TOKEN = token;
-    const ok = await testToken();
-    if (ok) { avviaApp(); return; }
-  }
+window.onload = () => {
+  localStorage.removeItem('camelot_token');
   document.getElementById('login-screen').style.display = 'flex';
 };
 </script>
