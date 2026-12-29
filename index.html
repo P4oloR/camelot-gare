@@ -695,7 +695,12 @@ function slotRows() {
 }
 
 function descriptionHTML(text) {
-  return text ? '<p>'+esc(text).replaceAll('\n','<br>')+'</p>' : '';
+  if (!text) return '';
+  const lines = text.split(/\r?\n/).map(line => {
+    const safe = esc(line);
+    return /^[A-ZÀ-ÖØ-Þ][A-ZÀ-ÖØ-Þ0-9 ’'()/-]*:$/.test(line.trim()) ? '<b>'+safe+'</b>' : safe;
+  });
+  return '<p>'+lines.join('<br>')+'</p>';
 }
 
 function refreshPreview() {
